@@ -72,10 +72,15 @@ class _GameScreenState extends State<GameScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final game = context.watch<GameProvider>();
-    final prompt = game.gameQueue.isEmpty
-        ? ''
-        : game.gameQueue[game.currentPromptIndex % game.gameQueue.length];
+    // Narrow selects: the round timer notifies every second, but only the
+    // HUD cares. Rebuilding the whole screen per tick kept the (merged)
+    // platform/UI thread hot enough to starve input and ANR the app.
+    final game = context.read<GameProvider>();
+    final prompt = context.select<GameProvider, String>(
+      (g) => g.gameQueue.isEmpty
+          ? ''
+          : g.gameQueue[g.currentPromptIndex % g.gameQueue.length],
+    );
     final size = MediaQuery.sizeOf(context);
     // Landscape is how the game is actually played (phone held between
     // players): give the card the stage and park the buttons in a
@@ -84,7 +89,9 @@ class _GameScreenState extends State<GameScreen> {
     void onPass() => game.handleCardAction(CardStatus.pass);
     void onGotIt() => game.handleCardAction(CardStatus.correct);
     final stage = Expanded(
-      child: _PromptStage(key: ValueKey(prompt), prompt: prompt, game: game),
+      child: RepaintBoundary(
+        child: _PromptStage(key: ValueKey(prompt), prompt: prompt, game: game),
+      ),
     );
     return Positioned.fill(
       child: PopScope(
@@ -101,7 +108,7 @@ class _GameScreenState extends State<GameScreen> {
                 children: [
                   Column(
                     children: [
-                      _Hud(game: game),
+                      RepaintBoundary(child: _Hud(game: game)),
                       if (sideControls)
                         Expanded(
                           child: Row(
@@ -109,10 +116,12 @@ class _GameScreenState extends State<GameScreen> {
                               stage,
                               const SizedBox(width: 14),
                               SizedBox(
-                                width: 172,
-                                child: _GameControlsColumn(
-                                  onPass: onPass,
-                                  onGotIt: onGotIt,
+                                width: 200,
+                                child: RepaintBoundary(
+                                  child: _GameControlsColumn(
+                                    onPass: onPass,
+                                    onGotIt: onGotIt,
+                                  ),
                                 ),
                               ),
                             ],
@@ -120,7 +129,12 @@ class _GameScreenState extends State<GameScreen> {
                         )
                       else ...[
                         stage,
-                        _GameControls(onPass: onPass, onGotIt: onGotIt),
+                        RepaintBoundary(
+                          child: _GameControls(
+                            onPass: onPass,
+                            onGotIt: onGotIt,
+                          ),
+                        ),
                       ],
                     ],
                   ),
@@ -171,7 +185,9 @@ class _TiltStatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final calibrated = game.tiltCalibrated;
+    final calibrated = context.select<GameProvider, bool>(
+      (g) => g.tiltCalibrated,
+    );
     final color = calibrated ? AppColors.adinkraEmerald : AppColors.kenteGold;
     return TapScaleBox(
       onTap: game.recalibrateTilt,
@@ -180,7 +196,9 @@ class _TiltStatusChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            PulseDot(color: color, size: 7),
+            // Pulse only while calibrating: once tilt is live the steady
+            // dot keeps the frame loop idle between timer ticks.
+            PulseDot(color: color, size: 7, animate: !calibrated),
             const SizedBox(width: 6),
             Flexible(
               child: Text(
@@ -211,9 +229,15 @@ class _Hud extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final urgent = game.timeLeft <= 10;
-    final warning =
-        !urgent && game.timeLeft <= (game.roundDuration * 0.4).floor();
+    // The HUD is the only part of the screen that changes every second —
+    // select just its data so timer ticks don't rebuild the round UI.
+    final timeLeft = context.select<GameProvider, int>((g) => g.timeLeft);
+    final roundDuration = context.select<GameProvider, int>(
+      (g) => g.roundDuration,
+    );
+    final roundScore = context.select<GameProvider, int>((g) => g.roundScore);
+    final urgent = timeLeft <= 10;
+    final warning = !urgent && timeLeft <= (roundDuration * 0.4).floor();
     final accent = urgent
         ? AppColors.coralRed
         : warning
@@ -275,7 +299,7 @@ class _Hud extends StatelessWidget {
                     const Text('⏱️', style: TextStyle(fontSize: 13)),
                     const SizedBox(width: 8),
                     Text(
-                      '${game.timeLeft}',
+                      '$timeLeft',
                       style: AppTheme.display(
                         24,
                         FontWeight.w900,
@@ -308,7 +332,7 @@ class _Hud extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    '${game.roundScore}',
+                    '$roundScore',
                     style: AppTheme.display(17, FontWeight.w900),
                   ),
                 ],
@@ -319,10 +343,7 @@ class _Hud extends StatelessWidget {
         const SizedBox(height: 12),
         LayoutBuilder(
           builder: (context, constraints) {
-            final fraction = (game.timeLeft / game.roundDuration).clamp(
-              0.0,
-              1.0,
-            );
+            final fraction = (timeLeft / roundDuration).clamp(0.0, 1.0);
             return Container(
               height: 8,
               decoration: BoxDecoration(
@@ -431,7 +452,6 @@ class _PromptStageState extends State<_PromptStage> {
   @override
   Widget build(BuildContext context) {
     final deck = widget.game.selectedDeck;
-    final locked = widget.game.isActionLocked && widget.game.lastAction != null;
     final viewport = MediaQuery.sizeOf(context);
     final compact = viewport.height < 430;
     final cardMinHeight = (viewport.height * 0.34).clamp(110.0, 320.0);
@@ -457,8 +477,8 @@ class _PromptStageState extends State<_PromptStage> {
         boxShadow: const [
           BoxShadow(
             color: Colors.black54,
-            blurRadius: 30,
-            offset: Offset(0, 16),
+            blurRadius: 16,
+            offset: Offset(0, 10),
           ),
         ],
       ),
@@ -529,33 +549,10 @@ class _PromptStageState extends State<_PromptStage> {
         ),
       ),
     );
-    if (locked) {
-      final correct = widget.game.lastAction == CardStatus.correct;
-      stage = LayoutBuilder(
-        builder: (context, constraints) => TweenAnimationBuilder<double>(
-          key: ValueKey('exit-${widget.game.actionTick}'),
-          tween: Tween(begin: 0, end: 1),
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeIn,
-          builder: (context, t, inner) => Opacity(
-            opacity: (1 - t).clamp(0.0, 1.0),
-            child: Transform.translate(
-              offset: Offset(
-                (correct ? 1.2 : -1.2) * constraints.maxWidth * t,
-                0,
-              ),
-              child: Transform.rotate(
-                angle: (correct ? 0.209 : -0.209) * t,
-                child: inner,
-              ),
-            ),
-          ),
-          child: stage,
-        ),
-      );
-    } else {
-      stage = _CardFlyIn(child: stage);
-    }
+    // The card flies in fresh on every action (the charades instant-swap
+    // rule): the queue advance is synchronous, so there is no exit phase
+    // and no timed animation racing a state transition.
+    stage = _CardFlyIn(child: stage);
     return Center(
       child: Listener(
         onPointerDown: (event) => _dragStart = event.position,
@@ -653,19 +650,29 @@ class _GameControlsColumn extends StatelessWidget {
           child: TactileButton(
             variant: TactileVariant.emerald,
             borderRadius: 18,
+            expand: true,
             padding: const EdgeInsets.symmetric(vertical: 8),
             onPressed: onGotIt,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text('GOT IT!', style: AppTheme.display(18, FontWeight.w900)),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'GOT IT!',
+                    style: AppTheme.display(18, FontWeight.w900),
+                  ),
+                ),
                 const SizedBox(height: 2),
-                Text(
-                  'Tilt down / +1',
-                  style: AppTheme.body(
-                    9,
-                    FontWeight.w700,
-                    color: const Color(0xFF06211A).withValues(alpha: 0.85),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'Tilt up / +1',
+                    style: AppTheme.body(
+                      9,
+                      FontWeight.w700,
+                      color: Color(0xFF06211A),
+                    ),
                   ),
                 ),
               ],
@@ -677,6 +684,7 @@ class _GameControlsColumn extends StatelessWidget {
           child: TactileButton(
             variant: TactileVariant.coral,
             borderRadius: 18,
+            expand: true,
             padding: const EdgeInsets.symmetric(vertical: 8),
             onPressed: onPass,
             child: Column(
@@ -685,7 +693,7 @@ class _GameControlsColumn extends StatelessWidget {
                 Text('PASS', style: AppTheme.display(18, FontWeight.w900)),
                 const SizedBox(height: 2),
                 Text(
-                  'Tilt up / skip',
+                  'Tilt down / skip',
                   style: AppTheme.body(
                     9,
                     FontWeight.w600,

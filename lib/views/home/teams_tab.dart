@@ -40,7 +40,7 @@ class _TeamsTabState extends State<TeamsTab> {
   Widget build(BuildContext context) {
     final party = context.watch<PartyProvider>();
     return MaxWidth(
-      maxWidth: 520,
+      maxWidth: contentMaxWidth(context),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 120),
         children: [

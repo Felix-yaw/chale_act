@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,28 +26,30 @@ class StorageService {
       StorageService(await SharedPreferences.getInstance());
 
   bool get soundEnabled => _prefs.getBool(_kSound) ?? true;
-  void setSoundEnabled(bool value) => _prefs.setBool(_kSound, value);
+  void setSoundEnabled(bool value) => _done(_prefs.setBool(_kSound, value));
 
   bool get hapticsEnabled => _prefs.getBool(_kHaptics) ?? true;
-  void setHapticsEnabled(bool value) => _prefs.setBool(_kHaptics, value);
+  void setHapticsEnabled(bool value) => _done(_prefs.setBool(_kHaptics, value));
 
   bool get teamMode => _prefs.getBool(_kTeamMode) ?? false;
-  void setTeamMode(bool value) => _prefs.setBool(_kTeamMode, value);
+  void setTeamMode(bool value) => _done(_prefs.setBool(_kTeamMode, value));
 
   List<String> get teamNames => _prefs.getStringList(_kTeamNames) ?? const [];
   void setTeamNames(List<String> names) =>
-      _prefs.setStringList(_kTeamNames, names);
+      _done(_prefs.setStringList(_kTeamNames, names));
 
   List<String> get teamScoresRaw =>
       _prefs.getStringList(_kTeamScores) ?? const [];
   int teamScore(int index) => index < teamScoresRaw.length
       ? (int.tryParse(teamScoresRaw[index]) ?? 0)
       : 0;
-  void setTeamScores(List<int> scores) =>
-      _prefs.setStringList(_kTeamScores, [for (final s in scores) '$s']);
+  void setTeamScores(List<int> scores) => _done(
+    _prefs.setStringList(_kTeamScores, [for (final s in scores) '$s']),
+  );
 
   int get activeTeamIndex => (_prefs.getInt(_kActiveTeam) ?? 0).clamp(0, 1);
-  void setActiveTeamIndex(int value) => _prefs.setInt(_kActiveTeam, value);
+  void setActiveTeamIndex(int value) =>
+      _done(_prefs.setInt(_kActiveTeam, value));
 
   List<Deck> get customDecks {
     final raw = _prefs.getStringList(_kCustomDecks) ?? const [];
@@ -72,7 +75,7 @@ class StorageService {
   }
 
   void setCustomDecks(List<Deck> decks) {
-    _prefs.setStringList(_kCustomDecks, [
+    _done(_prefs.setStringList(_kCustomDecks, [
       for (final deck in decks)
         jsonEncode({
           'id': deck.id,
@@ -80,6 +83,12 @@ class StorageService {
           'emoji': deck.emoji,
           'prompts': deck.prompts,
         }),
-    ]);
+    ]));
+  }
+
+  // Fire-and-forget writes: a failed platform write must never surface as
+  // an unhandled Future error, which would crash the app over lost prefs.
+  void _done(Future<Object?> write) {
+    write.then((_) {}, onError: (Object _) {});
   }
 }

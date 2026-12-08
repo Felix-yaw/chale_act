@@ -18,7 +18,7 @@ class PlayTab extends StatelessWidget {
     final party = context.watch<PartyProvider>();
     final decks = party.filteredDecks;
     return MaxWidth(
-      maxWidth: 520,
+      maxWidth: contentMaxWidth(context),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 120),
         children: [
@@ -360,17 +360,24 @@ class _DeckGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 14,
-        crossAxisSpacing: 14,
-        childAspectRatio: 0.95,
-      ),
-      itemCount: decks.length,
-      itemBuilder: (context, index) => _DeckCard(deck: decks[index]),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Two cards across on a portrait phone, three in landscape, four on
+        // a tablet — tiles stay at a readable card size either way.
+        final columns = (constraints.maxWidth / 230).round().clamp(2, 4);
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: 14,
+            crossAxisSpacing: 14,
+            childAspectRatio: columns >= 3 ? 1.05 : 0.95,
+          ),
+          itemCount: decks.length,
+          itemBuilder: (context, index) => _DeckCard(deck: decks[index]),
+        );
+      },
     );
   }
 }

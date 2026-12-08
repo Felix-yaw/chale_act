@@ -5,21 +5,37 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/app_colors.dart';
+import '../core/tilt_angle.dart';
+import '../models/accelerometer_sample.dart';
 import '../models/deck.dart';
 import '../models/party.dart';
+import '../services/motion_service.dart';
 import '../services/sound_service.dart';
-import '../services/tilt_service.dart';
+import '../services/tilt_gesture_detector.dart';
 import 'party_provider.dart';
 
 enum GamePhase { none, setup, countdown, playing, results }
 
+/// Round controller with the exact Charades GameViewModel shape, which is
+/// why that app has zero tap-time freezes or crashes:
+///
+/// * ONE 1 Hz ticker drives the countdown AND the round clock — there is no
+///   async/await countdown loop that can survive a transition.
+/// * Got It / Pass / tilt are pure synchronous state swaps (the charades
+///   `markGuessed`/`pass` shape): record, advance, notify — finished inside
+///   the tap frame. No action lock, no `Future.delayed` mutator, no awaited
+///   platform call, so no queued work can ever land after a transition.
+/// * Every transition cancels the ticker; every entry point checks the
+///   phase, so a stale snapshot is a no-op instead of corrupt state.
 class GameProvider extends ChangeNotifier {
-  GameProvider(this.party, this.sound, {TiltService? tiltService})
-    : tilt = tiltService ?? TiltService();
+  GameProvider(this.party, this.sound, {MotionService? motionService})
+    : motion = motionService ?? createDefaultMotionService();
 
   final PartyProvider party;
   final SoundService sound;
-  final TiltService tilt;
+  final MotionService motion;
+  final TiltGestureDetector _tiltDetector = TiltGestureDetector();
+  StreamSubscription<AccelerometerSample>? _tiltSubscription;
   final Random _random = Random();
 
   GamePhase phase = GamePhase.none;
@@ -28,8 +44,9 @@ class GameProvider extends ChangeNotifier {
   int roundDuration = 60;
   PlayMode playMode = PlayMode.forehead;
 
-  // Countdown state
-  int countdownStep = 0; // 0-based index into steps
+  // Countdown state (0-based index into countdownSteps), advanced by the
+  // shared ticker at 1 Hz exactly like the charades get-ready clock.
+  int countdownStep = 0;
 
   static const List<({String num, String hype, Color bg})> countdownSteps = [
     (num: '3', hype: 'Get Ready!', bg: AppColors.electricIndigo),
@@ -42,10 +59,9 @@ class GameProvider extends ChangeNotifier {
   int currentPromptIndex = 0;
   int timeLeft = 60;
   final List<RoundResult> roundResults = [];
-  bool isActionLocked = false;
   bool roundTeamAwarded = false;
 
-  // Transient feedback signals for the view layer.
+  // Transient feedback signals for the view layer (synchronous bumps).
   int actionTick = 0;
   CardStatus? lastAction;
 
@@ -53,8 +69,7 @@ class GameProvider extends ChangeNotifier {
   bool tiltCalibrated = false;
   bool _tiltWasCalibrated = false;
 
-  Timer? _timer;
-  int _countdownVersion = 0;
+  Timer? _ticker;
   bool _disposed = false;
 
   String get countdownHint => playMode == PlayMode.forehead
@@ -65,8 +80,11 @@ class GameProvider extends ChangeNotifier {
 
   /// The phone lives on a forehead mid-round; the screen must not sleep.
   void _keepScreenAwake(bool awake) {
-    // Platforms without wakelock support simply let the screen sleep.
-    WakelockPlus.toggle(enable: awake).catchError((_) {});
+    // Platforms without wakelock support simply let the screen sleep. The
+    // call may throw synchronously once the plugin is detached at shutdown.
+    try {
+      WakelockPlus.toggle(enable: awake).catchError((_) {});
+    } catch (_) {}
   }
 
   void openSetup(Deck deck) {
@@ -99,37 +117,17 @@ class GameProvider extends ChangeNotifier {
     party.rotateActiveTeam();
   }
 
-  Future<void> startCountdown() async {
+  /// Starts the get-ready clock with the charades single-ticker driver:
+  /// step, tick, step, tick, playing — all inside one Timer.periodic.
+  void startCountdown() {
     closeSetup();
-    phase = GamePhase.countdown;
-    _countdownVersion++;
-    final version = _countdownVersion;
-    notifyListeners();
-
-    for (var i = 0; i < countdownSteps.length; i++) {
-      countdownStep = i;
-      sound.play(GameSound.countdown);
-      party.haptics.light();
-      notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 850));
-      if (_disposed || version != _countdownVersion) return;
-    }
-    if (_disposed || version != _countdownVersion) return;
-    sound.play(GameSound.go);
-    party.haptics.heavy();
-    _startGameRound();
-  }
-
-  void _startGameRound() {
     final deck = selectedDeck;
     if (deck == null) {
-      phase = GamePhase.none;
       notifyListeners();
       return;
     }
     if (deck.prompts.isEmpty) {
       party.toast.show('That deck has no prompts — add some first! 🃏');
-      phase = GamePhase.none;
       notifyListeners();
       return;
     }
@@ -137,77 +135,120 @@ class GameProvider extends ChangeNotifier {
     currentPromptIndex = 0;
     roundResults.clear();
     timeLeft = roundDuration;
-    isActionLocked = false;
     roundTeamAwarded = false;
     lastAction = null;
-    phase = GamePhase.playing;
-    _armTiltDetection();
+    countdownStep = 0;
+    phase = GamePhase.countdown;
+    _tiltDetector.reset();
+    tiltCalibrated = false;
+    _tiltWasCalibrated = false;
+    _syncTiltSubscription();
     _keepScreenAwake(true);
+    // Cues are synthesized on a background isolate and loaded into native
+    // memory now (during the countdown) so no input path ever waits on or
+    // creates audio resources.
+    unawaited(sound.preload());
+    sound.play(GameSound.countdown);
+    party.haptics.light();
     notifyListeners();
+    _ticker?.cancel();
+    _ticker = Timer.periodic(const Duration(seconds: 1), _onTick);
+  }
 
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+  void _onTick(Timer timer) {
+    if (_disposed) {
+      timer.cancel();
+      return;
+    }
+    if (phase == GamePhase.countdown) {
+      countdownStep++;
+      if (countdownStep >= countdownSteps.length) {
+        phase = GamePhase.playing;
+        sound.play(GameSound.go);
+        party.haptics.heavy();
+        _syncTiltSubscription();
+      } else {
+        sound.play(GameSound.countdown);
+        party.haptics.light();
+      }
+      notifyListeners();
+      return;
+    }
+    if (phase == GamePhase.playing) {
       timeLeft--;
       if (timeLeft <= 10 && timeLeft > 0) {
         sound.play(GameSound.tick);
       }
       if (timeLeft <= 0) {
-        timer.cancel();
+        finishRound();
+        return;
       }
       notifyListeners();
-      if (timeLeft <= 0) {
-        finishRound();
-      }
-    });
+    }
   }
 
   bool get tiltIndicatorVisible =>
       phase == GamePhase.playing && playMode == PlayMode.forehead;
 
-  void _armTiltDetection() {
-    if (playMode != PlayMode.forehead) {
-      tilt.stop();
-      tiltCalibrated = false;
-      return;
+  /// Sensors are only listened to while a forehead round is live — the
+  /// Charades-app subscription rule. No subscription means no background
+  /// callbacks anywhere else in the app.
+  void _syncTiltSubscription() {
+    final shouldListen =
+        playMode == PlayMode.forehead && phase == GamePhase.playing;
+    if (shouldListen && _tiltSubscription == null) {
+      _tiltSubscription = motion.samples.listen(_onTiltSample);
+    } else if (!shouldListen) {
+      _tiltSubscription?.cancel();
+      _tiltSubscription = null;
     }
-    tiltCalibrated = false;
-    _tiltWasCalibrated = false;
-    tilt.start(
-      handleCardAction,
-      onReady: () {
-        if (_disposed) return;
-        tiltCalibrated = true;
-        if (_tiltWasCalibrated) party.toast.show('Tilt calibrated ✓');
-        _tiltWasCalibrated = true;
-        notifyListeners();
-      },
-      onUnavailable: () {
-        if (_disposed) return;
-        tiltCalibrated = false;
-        party.toast.show('Tilt sensor unavailable — swipe or tap instead');
-        notifyListeners();
-      },
-    );
+  }
+
+  void _onTiltSample(AccelerometerSample sample) {
+    if (_disposed || phase != GamePhase.playing) return;
+    final angle = tiltAngleFromAccelerometer(sample.y, sample.z);
+    final direction = _tiltDetector.processSample(angle, sample.timestamp);
+    if (!tiltCalibrated) {
+      // The first processed sample captured the hold pose as the baseline.
+      tiltCalibrated = true;
+      if (_tiltWasCalibrated) party.toast.show('Tilt calibrated ✓');
+      _tiltWasCalibrated = true;
+      notifyListeners();
+    }
+    if (direction == TiltDirection.up) {
+      handleCardAction(CardStatus.correct);
+    } else if (direction == TiltDirection.down) {
+      handleCardAction(CardStatus.pass);
+    }
   }
 
   /// Player tapped the tilt indicator to re-read their resting pose.
   void recalibrateTilt() {
-    if (!tilt.isRunning || playMode != PlayMode.forehead) return;
+    if (_tiltSubscription == null || playMode != PlayMode.forehead) return;
     party.haptics.select();
     tiltCalibrated = false;
-    tilt.recalibrate();
+    _tiltDetector.reset();
     party.toast.show('Hold steady… re-reading your tilt 📱');
     notifyListeners();
   }
 
+  /// The charades `markGuessed`/`pass` pair fused into one: guard on the
+  /// machine, record, advance the queue, notify. Everything happens inside
+  /// the tap frame; nothing is scheduled for later, so nothing can crash
+  /// or freeze a subsequent state. The queue reshuffles when exhausted, so
+  /// a round only ever ends via the clock or the player.
   void handleCardAction(CardStatus status) {
-    if (phase != GamePhase.playing || isActionLocked) return;
-    isActionLocked = true;
-
-    final prompt = gameQueue[currentPromptIndex];
+    if (phase != GamePhase.playing || gameQueue.isEmpty) return;
+    final prompt = gameQueue[currentPromptIndex % gameQueue.length];
     roundResults.add(RoundResult(prompt, status));
     lastAction = status;
     actionTick++;
+    currentPromptIndex++;
+    if (currentPromptIndex >= gameQueue.length) {
+      final deck = selectedDeck;
+      if (deck != null) gameQueue = _shuffled(deck.prompts);
+      currentPromptIndex = 0;
+    }
     sound.play(
       status == CardStatus.correct ? GameSound.correct : GameSound.pass,
     );
@@ -217,46 +258,38 @@ class GameProvider extends ChangeNotifier {
       party.haptics.light();
     }
     notifyListeners();
-
-    Future.delayed(const Duration(milliseconds: 240), () {
-      if (_disposed) return;
-      currentPromptIndex++;
-      if (currentPromptIndex >= gameQueue.length) {
-        final deck = selectedDeck;
-        if (deck != null) gameQueue = _shuffled(deck.prompts);
-        currentPromptIndex = 0;
-      }
-      isActionLocked = false;
-      notifyListeners();
-    });
   }
 
   int get roundScore =>
       roundResults.where((r) => r.status == CardStatus.correct).length;
 
   String get tiltHint => playMode == PlayMode.forehead
-      ? 'Tilt Down / ↓ = Got It  •  Tilt Up / ↑ = Pass'
+      ? 'Tilt Up / ↑ = Got It  •  Tilt Down / ↓ = Pass'
       : 'Swipe Right / → = Got It  •  Swipe Left / ← = Pass';
 
   void abortGame() {
-    _timer?.cancel();
-    _countdownVersion++;
-    tilt.stop();
+    // Only a live countdown/round can be aborted; a one-frame-stale
+    // PopScope snapshot calling this must be a no-op.
+    if (phase != GamePhase.countdown && phase != GamePhase.playing) return;
+    _ticker?.cancel();
+    phase = GamePhase.none;
+    _syncTiltSubscription();
     tiltCalibrated = false;
     _keepScreenAwake(false);
     sound.play(GameSound.tap);
-    phase = GamePhase.none;
     notifyListeners();
   }
 
-  /// Ends the round, awards team points and moves to results.
+  /// Ends the round, awards team points and moves to results. Idempotent
+  /// by phase guard: the clock and the back button may both race here.
   void finishRound() {
-    _timer?.cancel();
-    tilt.stop();
+    if (phase != GamePhase.countdown && phase != GamePhase.playing) return;
+    _ticker?.cancel();
+    phase = GamePhase.results;
+    _syncTiltSubscription();
     tiltCalibrated = false;
     _keepScreenAwake(false);
     sound.play(GameSound.finish);
-    phase = GamePhase.results;
     if (party.teamMode && !roundTeamAwarded) {
       party.activeTeam.score += roundScore;
       roundTeamAwarded = true;
@@ -300,6 +333,8 @@ class GameProvider extends ChangeNotifier {
   }
 
   void toggleResultItem(int index) {
+    // A stale ListView can hand us an index past a shrinking list.
+    if (index < 0 || index >= roundResults.length) return;
     sound.play(GameSound.tap);
     final item = roundResults[index];
     final wasCorrect = item.status == CardStatus.correct;
@@ -320,6 +355,8 @@ class GameProvider extends ChangeNotifier {
   }
 
   void returnToDecks() {
+    _ticker?.cancel();
+    _syncTiltSubscription();
     sound.play(GameSound.tap);
     if (party.teamMode) party.rotateActiveTeam();
     phase = GamePhase.none;
@@ -336,9 +373,10 @@ class GameProvider extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _keepScreenAwake(false);
-    _timer?.cancel();
-    tilt.dispose();
-    _countdownVersion++;
+    _ticker?.cancel();
+    _ticker = null;
+    _tiltSubscription?.cancel();
+    _tiltSubscription = null;
     super.dispose();
   }
 }

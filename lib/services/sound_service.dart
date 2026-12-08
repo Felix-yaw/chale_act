@@ -1,19 +1,23 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 
 enum GameSound { tap, countdown, go, correct, pass, tick, finish }
 
 /// Zero-asset synthesizer: reproduces the prototype's Web Audio notes as
 /// 16-bit PCM WAV buffers generated at runtime.
 ///
-/// The player is configured for **game/sonification** audio so Android does
-/// not attach it to the media surface — that attachment is what kills the
-/// whole app on some Samsung devices when the surface is recreated during
-/// rotation (MEDIA_ERROR_SERVER_DIED). Errors are caught and the player is
-/// recreated so a single codec failure never takes down the game.
+/// Follows the stable Charades-app rule: **the tap path does no heavy
+/// work**. All cues are synthesized once on a background isolate and each
+/// is pre-loaded into a dedicated low-latency (SoundPool) native player
+/// during the countdown, so "Got it"/"Pass" is only a fire-and-forget
+/// `resume()` channel call. If the audio stack ever misbehaves, a circuit
+/// breaker disables sound for the session instead of re-creating native
+/// players on every tap — that retry churn is what starved the platform
+/// thread, made buttons feel dead and got the app ANR-killed mid-round.
 class SoundService {
   SoundService();
 
@@ -22,149 +26,181 @@ class SoundService {
   bool enabled = true;
 
   final Map<GameSound, Uint8List> _cache = {};
-  AudioPlayer? _player;
+  final Map<GameSound, AudioPlayer> _players = {};
 
-  /// Called on app lifecycle changes to stop audio and release the player
-  /// before the OS destroys the surface (rotation, backgrounding).
-  void releasePlayer() {
+  // Sensors/audio only exist on phones; tests, desktop and CI never touch a
+  // platform channel (same gate as DeviceMotionService).
+  static final bool _nativeAudio =
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  bool _loading = false;
+  bool _broken = false;
+  int _failures = 0;
+
+  /// Pre-synthesizes every cue off the UI isolate and loads it into a
+  /// SoundPool player. Safe to call repeatedly; concurrent calls collapse
+  /// into the single in-flight load.
+  Future<void> preload() async {
+    if (!_nativeAudio || _broken || _loading) return;
+    if (_players.length == GameSound.values.length) return;
+    _loading = true;
     try {
-      _player?.stop();
-      _player?.dispose();
-    } catch (_) {}
-    _player = null;
-  }
-
-  AudioPlayer _ensurePlayer() {
-    final existing = _player;
-    if (existing != null) return existing;
-    // AudioPlayer() triggers an async platform call that throws
-    // MissingPluginException in tests. Suppress it at the zone level.
-    AudioPlayer? player;
-    runZonedGuarded(() {
-      player = AudioPlayer();
-    }, (error, stack) {});
-    // Tell Android this is a game sound, not media — avoids surface coupling.
-    player!
-        .setAudioContext(
-          AudioContext(
-            android: AudioContextAndroid(
-              contentType: AndroidContentType.sonification,
-              usageType: AndroidUsageType.game,
-              audioFocus: AndroidAudioFocus.none,
-            ),
-            iOS: AudioContextIOS(
-              category: AVAudioSessionCategory.playback,
-              options: {AVAudioSessionOptions.mixWithOthers},
-            ),
-          ),
-        )
-        .catchError((_) {});
-    player!.setReleaseMode(ReleaseMode.stop).catchError((_) {});
-    player!.onPlayerComplete.listen((_) {}).onError((_) {
-      releasePlayer();
-    });
-    _player = player;
-    return player!;
-  }
-
-  Future<void> play(GameSound sound) async {
-    if (!enabled) return;
-    try {
-      final bytes = _cache.putIfAbsent(sound, () => _synthesize(sound));
-      final player = _ensurePlayer();
-      await player.stop();
-      await player.play(BytesSource(bytes));
+      if (_cache.isEmpty) {
+        _cache.addAll(await compute(_synthesizeAllCues, null));
+      }
+      for (final sound in GameSound.values) {
+        if (_players.containsKey(sound)) continue;
+        final player = AudioPlayer();
+        await player.setPlayerMode(PlayerMode.lowLatency);
+        await player.setSource(BytesSource(_cache[sound]!));
+        _players[sound] = player;
+      }
     } catch (_) {
-      // On any failure, release and let the next play rebuild.
-      releasePlayer();
+      _retireAll();
+    } finally {
+      _loading = false;
     }
+  }
+
+  /// Fire-and-forget: returns before any platform work completes so the
+  /// gesture handler that called it finishes within one frame.
+  void play(GameSound sound) {
+    if (!enabled || !_nativeAudio || _broken) return;
+    final player = _players[sound];
+    if (player == null) {
+      unawaited(preload());
+      return;
+    }
+    player.resume().catchError((Object _) {
+      // A single failing cue is dropped; repeated failures trip the breaker
+      // and the rest of the app runs exactly like the silent Charades app.
+      _drop(sound);
+      if (++_failures >= 5) _retireAll();
+    });
+  }
+
+  /// Called on backgrounding: pause playback but KEEP the loaded players.
+  /// Disposing a SoundPool while its load is still settling is a known
+  /// native crash race on cheap Android audio stacks; stop is always safe.
+  void releasePlayer() {
+    for (final player in _players.values) {
+      try {
+        _muted(player.stop());
+      } catch (_) {}
+    }
+  }
+
+  void _drop(GameSound sound) {
+    try {
+      final player = _players.remove(sound);
+      if (player != null) _muted(player.dispose());
+    } catch (_) {}
+  }
+
+  // stop()/dispose() can reject when the native side is mid-load or already
+  // detached (e.g. backgrounded during preload). An unhandled Future error
+  // from a lifecycle callback is a crash; swallow every one.
+  void _muted(Future<void> future) {
+    future.catchError((Object _) {});
+  }
+
+  void _retireAll() {
+    _broken = true;
+    for (final sound in _players.keys.toList()) {
+      _drop(sound);
+    }
+    _players.clear();
   }
 
   void dispose() {
     releasePlayer();
     _cache.clear();
   }
+}
 
-  Uint8List _synthesize(GameSound sound) {
-    final track = _Track();
-    switch (sound) {
-      case GameSound.tap:
-        track.exponentialFreq(
-          wave: _Wave.sine,
-          freqStart: 520,
-          freqEnd: 320,
-          start: 0,
-          duration: 0.065,
-          gain: 0.12,
-          gainDur: 0.06,
-        );
-      case GameSound.countdown:
+Map<GameSound, Uint8List> _synthesizeAllCues(void _) {
+  return {for (final sound in GameSound.values) sound: _synthesize(sound)};
+}
+
+Uint8List _synthesize(GameSound sound) {
+  final track = _Track();
+  switch (sound) {
+    case GameSound.tap:
+      track.exponentialFreq(
+        wave: _Wave.sine,
+        freqStart: 520,
+        freqEnd: 320,
+        start: 0,
+        duration: 0.065,
+        gain: 0.12,
+        gainDur: 0.06,
+      );
+    case GameSound.countdown:
+      track.constant(
+        wave: _Wave.triangle,
+        freq: 440,
+        start: 0,
+        duration: 0.2,
+        gain: 0.2,
+        gainDur: 0.18,
+      );
+    case GameSound.go:
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      for (var i = 0; i < notes.length; i++) {
         track.constant(
           wave: _Wave.triangle,
-          freq: 440,
-          start: 0,
-          duration: 0.2,
-          gain: 0.2,
-          gainDur: 0.18,
+          freq: notes[i],
+          start: i * 0.055,
+          duration: 0.26,
+          gain: 0.18,
+          gainDur: 0.25,
         );
-      case GameSound.go:
-        const notes = [523.25, 659.25, 783.99, 1046.5];
-        for (var i = 0; i < notes.length; i++) {
-          track.constant(
-            wave: _Wave.triangle,
-            freq: notes[i],
-            start: i * 0.055,
-            duration: 0.26,
-            gain: 0.18,
-            gainDur: 0.25,
-          );
-        }
-      case GameSound.correct:
-        const notes = [587.33, 880.0];
-        for (var i = 0; i < notes.length; i++) {
-          track.constant(
-            wave: _Wave.sine,
-            freq: notes[i],
-            start: i * 0.06,
-            duration: 0.3,
-            gain: 0.24,
-            gainDur: 0.28,
-          );
-        }
-      case GameSound.pass:
-        track.exponentialFreq(
-          wave: _Wave.sawtooth,
-          freqStart: 280,
-          freqEnd: 140,
-          start: 0,
-          duration: 0.19,
-          gain: 0.11,
-          gainDur: 0.18,
-        );
-      case GameSound.tick:
+      }
+    case GameSound.correct:
+      const notes = [587.33, 880.0];
+      for (var i = 0; i < notes.length; i++) {
         track.constant(
-          wave: _Wave.square,
-          freq: 880,
-          start: 0,
-          duration: 0.05,
-          gain: 0.06,
-          gainDur: 0.045,
+          wave: _Wave.sine,
+          freq: notes[i],
+          start: i * 0.06,
+          duration: 0.3,
+          gain: 0.24,
+          gainDur: 0.28,
         );
-      case GameSound.finish:
-        const notes = [523.25, 659.25, 783.99, 1046.5];
-        for (var i = 0; i < notes.length; i++) {
-          track.constant(
-            wave: _Wave.triangle,
-            freq: notes[i],
-            start: i * 0.09,
-            duration: 0.46,
-            gain: 0.2,
-            gainDur: 0.45,
-          );
-        }
-    }
-    return track.toWav();
+      }
+    case GameSound.pass:
+      track.exponentialFreq(
+        wave: _Wave.sawtooth,
+        freqStart: 280,
+        freqEnd: 140,
+        start: 0,
+        duration: 0.19,
+        gain: 0.11,
+        gainDur: 0.18,
+      );
+    case GameSound.tick:
+      track.constant(
+        wave: _Wave.square,
+        freq: 880,
+        start: 0,
+        duration: 0.05,
+        gain: 0.06,
+        gainDur: 0.045,
+      );
+    case GameSound.finish:
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      for (var i = 0; i < notes.length; i++) {
+        track.constant(
+          wave: _Wave.triangle,
+          freq: notes[i],
+          start: i * 0.09,
+          duration: 0.46,
+          gain: 0.2,
+          gainDur: 0.45,
+        );
+      }
   }
+  return track.toWav();
 }
 
 enum _Wave { sine, triangle, sawtooth, square }

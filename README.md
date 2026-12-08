@@ -50,7 +50,7 @@ mid-round to recalibrate.
 3. A hype countdown runs (the layout works in portrait or landscape). In tilt
    mode, rest the phone on your forehead and keep still ~1 s until the chip
    reads *"Tilt live"* — tap it any time to recalibrate.
-4. **Nod down = GOT IT (+1). Tip up = PASS.** The on-screen Pass / Got it
+4. **Tip up = GOT IT (+1). Nod down = PASS.** The on-screen Pass / Got it
    buttons do the same thing for one-handed play.
 5. The round ends when the timer hits zero; the results screen lists every
    card. Tap a card to flip its result if the party disagrees with the call.

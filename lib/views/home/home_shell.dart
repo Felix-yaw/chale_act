@@ -49,7 +49,10 @@ class HomeShell extends StatelessWidget {
               left: 16,
               right: 16,
               bottom: 16,
-              child: const MaxWidth(maxWidth: 430, child: _BottomNav()),
+              child: const MaxWidth(
+                maxWidth: kContentMaxWidth,
+                child: _BottomNav(),
+              ),
             ),
             Positioned(
               top: insets.top + 8,
@@ -87,112 +90,115 @@ class _TopBar extends StatelessWidget implements PreferredSizeWidget {
           bottom: BorderSide(color: Colors.white.withValues(alpha: 0.05)),
         ),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            padding: const EdgeInsets.all(2),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  AppColors.kenteGold,
-                  AppColors.coralRed,
-                  AppColors.electricIndigo,
+      child: MaxWidth(
+        maxWidth: contentMaxWidth(context),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    AppColors.kenteGold,
+                    AppColors.coralRed,
+                    AppColors.electricIndigo,
+                  ],
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.kenteGold.withValues(alpha: 0.15),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
                 ],
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.kenteGold.withValues(alpha: 0.15),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  color: AppColors.obsidian,
                 ),
-              ],
-            ),
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: AppColors.obsidian,
+                alignment: Alignment.center,
+                child: const Text('🎭', style: TextStyle(fontSize: 17)),
               ),
-              alignment: Alignment.center,
-              child: const Text('🎭', style: TextStyle(fontSize: 17)),
             ),
-          ),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: RichText(
-                    text: TextSpan(
-                      style: AppTheme.display(20, FontWeight.w800),
-                      children: const [
-                        TextSpan(text: 'Chale '),
-                        TextSpan(
-                          text: 'Act!',
-                          style: TextStyle(color: AppColors.kenteGold),
-                        ),
-                      ],
+            const SizedBox(width: 10),
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: RichText(
+                      text: TextSpan(
+                        style: AppTheme.display(20, FontWeight.w800),
+                        children: const [
+                          TextSpan(text: 'Chale '),
+                          TextSpan(
+                            text: 'Act!',
+                            style: TextStyle(color: AppColors.kenteGold),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 3),
-                const SizedBox(
-                  width: 48,
-                  child: KenteStrip(height: 3, opacity: 0.9),
-                ),
-              ],
-            ),
-          ),
-          const Spacer(),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: AppColors.kenteGold.withValues(alpha: 0.30),
+                  const SizedBox(height: 3),
+                  const SizedBox(
+                    width: 48,
+                    child: KenteStrip(height: 3, opacity: 0.9),
+                  ),
+                ],
               ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('🔥', style: TextStyle(fontSize: 12, height: 1)),
-                const SizedBox(width: 4),
-                Text(
-                  '5',
-                  style: AppTheme.display(
-                    12,
-                    FontWeight.w800,
-                    color: AppColors.kenteGold,
-                  ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: AppColors.kenteGold.withValues(alpha: 0.30),
                 ),
-              ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('🔥', style: TextStyle(fontSize: 12, height: 1)),
+                  const SizedBox(width: 4),
+                  Text(
+                    '5',
+                    style: AppTheme.display(
+                      12,
+                      FontWeight.w800,
+                      color: AppColors.kenteGold,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          _RoundToggle(
-            enabled: party.soundEnabled,
-            onIcon: '🔊',
-            offIcon: '🔇',
-            tooltip: 'Sound effects',
-            onTap: party.toggleSound,
-          ),
-          const SizedBox(width: 8),
-          _RoundToggle(
-            enabled: party.hapticsEnabled,
-            onIcon: '📳',
-            offIcon: '📴',
-            tooltip: 'Vibration',
-            onTap: party.toggleHaptics,
-          ),
-        ],
+            const SizedBox(width: 8),
+            _RoundToggle(
+              enabled: party.soundEnabled,
+              onIcon: '🔊',
+              offIcon: '🔇',
+              tooltip: 'Sound effects',
+              onTap: party.toggleSound,
+            ),
+            const SizedBox(width: 8),
+            _RoundToggle(
+              enabled: party.hapticsEnabled,
+              onIcon: '📳',
+              offIcon: '📴',
+              tooltip: 'Vibration',
+              onTap: party.toggleHaptics,
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -15,7 +15,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetViewPadding);
 
-    await tester.pumpWidget(const ChaleActApp());
+    await tester.pumpWidget(const ChaleActApp(showIntro: false));
     await tester.pump();
   }
 

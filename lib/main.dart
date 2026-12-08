@@ -13,9 +13,13 @@ import 'views/game/countdown_screen.dart';
 import 'views/game/game_screen.dart';
 import 'views/game/results_screen.dart';
 import 'views/home/home_shell.dart';
+import 'views/intro/intro_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Orientation is never forced anywhere in the app (the stable Charades
+  // approach): every screen adapts to the way the party holds the phone,
+  // and programmatic orientation flips no longer churn the engine mid-round.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
@@ -37,9 +41,13 @@ Future<void> main() async {
 }
 
 class ChaleActApp extends StatefulWidget {
-  const ChaleActApp({super.key, this.storage});
+  const ChaleActApp({super.key, this.storage, this.showIntro = true});
 
   final StorageService? storage;
+
+  /// Cold-start brand intro. Tests that drive the home shell directly set
+  /// this to false; real launches always get the kente animation.
+  final bool showIntro;
 
   @override
   State<ChaleActApp> createState() => _ChaleActAppState();
@@ -53,12 +61,12 @@ class _ChaleActAppState extends State<ChaleActApp> {
   @override
   void initState() {
     super.initState();
-    // Release the audio player before the OS tears down the surface
-    // (rotation, backgrounding) so Samsung's MediaPlayer doesn't take the
-    // whole app down with MEDIA_ERROR_SERVER_DIED.
+    // Backgrounding only STOPS playback; the pre-loaded SoundPool players
+    // stay resident (dispose/load races are a native crash source). Android
+    // also fires onInactive while the device ROTATES, so releasing there
+    // churned the platform thread mid-round — pause stays on onPause only.
     _lifecycleListener = AppLifecycleListener(
       onPause: _sound.releasePlayer,
-      onInactive: _sound.releasePlayer,
       onDetach: _sound.releasePlayer,
     );
   }
@@ -103,8 +111,42 @@ class _ChaleActAppState extends State<ChaleActApp> {
             child: child!,
           );
         },
-        home: const _GameOverlayShell(),
+        home: _BootShell(showIntro: widget.showIntro),
       ),
+    );
+  }
+}
+
+class _BootShell extends StatefulWidget {
+  const _BootShell({required this.showIntro});
+
+  final bool showIntro;
+
+  @override
+  State<_BootShell> createState() => _BootShellState();
+}
+
+class _BootShellState extends State<_BootShell> {
+  late bool _showIntro = widget.showIntro;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        const _GameOverlayShell(),
+        Positioned.fill(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 340),
+            switchOutCurve: Curves.easeIn,
+            child: _showIntro
+                ? IntroScreen(
+                    key: IntroScreen.screenKey,
+                    onDone: () => setState(() => _showIntro = false),
+                  )
+                : const SizedBox.shrink(key: ValueKey<String>('intro-done')),
+          ),
+        ),
+      ],
     );
   }
 }
