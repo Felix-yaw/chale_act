@@ -18,9 +18,11 @@ mid-round to recalibrate.
 
 ## Features
 
-- **Tilt-to-answer engine** — baseline-calibrated tilt detection with drift
-  handling and a 900 ms debounce, tuned for real parties on real phones
-  (see `lib/services/tilt_service.dart`)
+- **Tilt-to-answer engine** — the hold pose is the average of the first few
+  sensor samples (a shaky moment can't skew calibration), gestures fire at a
+  forehead-friendly ~20° pitch, drift is handled by auto re-arming, and a
+  **Reverse tilt** switch flips the mapping for anyone who prefers it
+  (see `lib/services/tilt_gesture_detector.dart`)
 - **6 hand-written Ghanaian decks** — Trotro & Traffic, Chop Bar & Street Food,
   Ghanaian Parents, Wedding & Party, Daily Accra Hustle, Culture & Nostalgia —
   each with difficulty badge and prompt list, plus your own custom decks
@@ -50,7 +52,8 @@ mid-round to recalibrate.
 3. A hype countdown runs (the layout works in portrait or landscape). In tilt
    mode, rest the phone on your forehead and keep still ~1 s until the chip
    reads *"Tilt live"* — tap it any time to recalibrate.
-4. **Tip up = GOT IT (+1). Nod down = PASS.** The on-screen Pass / Got it
+4. **Tip up = GOT IT (+1). Nod down = PASS.** Prefer it the other way? Flip
+   **Reverse tilt controls** in the setup sheet. The on-screen Pass / Got it
    buttons do the same thing for one-handed play.
 5. The round ends when the timer hits zero; the results screen lists every
    card. Tap a card to flip its result if the party disagrees with the call.

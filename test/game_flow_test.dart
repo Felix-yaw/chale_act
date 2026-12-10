@@ -228,8 +228,10 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 3200));
       expect(provider.phase, GamePhase.playing);
 
-      // First live sample captures the hold pose as the baseline.
-      tilt(0, 9.8, 4000);
+      // The hold pose averages an 8-sample window before locking.
+      for (var i = 0; i < 8; i++) {
+        tilt(0, 9.8, 4000 + i * 20);
+      }
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(provider.tiltCalibrated, isTrue);
 

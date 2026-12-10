@@ -16,6 +16,7 @@ class StorageService {
 
   static const _kSound = 'sound_enabled';
   static const _kHaptics = 'haptics_enabled';
+  static const _kReverseTilt = 'reverse_tilt';
   static const _kTeamMode = 'team_mode';
   static const _kTeamNames = 'team_names';
   static const _kTeamScores = 'team_scores';
@@ -30,6 +31,10 @@ class StorageService {
 
   bool get hapticsEnabled => _prefs.getBool(_kHaptics) ?? true;
   void setHapticsEnabled(bool value) => _done(_prefs.setBool(_kHaptics, value));
+
+  bool get reverseTilt => _prefs.getBool(_kReverseTilt) ?? false;
+  void setReverseTilt(bool value) =>
+      _done(_prefs.setBool(_kReverseTilt, value));
 
   bool get teamMode => _prefs.getBool(_kTeamMode) ?? false;
   void setTeamMode(bool value) => _done(_prefs.setBool(_kTeamMode, value));

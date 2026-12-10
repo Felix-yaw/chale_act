@@ -269,6 +269,56 @@ class SetupSheet extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 20),
+                  if (game.playMode == PlayMode.forehead) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.elevated,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.08),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '🔃 Reverse tilt controls',
+                                  style: AppTheme.body(
+                                    12,
+                                    FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                Text(
+                                  party.reverseTilt
+                                      ? 'Nod down = GOT IT • Tip up = PASS'
+                                      : 'Tip up = GOT IT • Nod down = PASS',
+                                  style: AppTheme.body(
+                                    10,
+                                    FontWeight.w600,
+                                    color: AppColors.slate400,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: party.reverseTilt,
+                            onChanged: party.setReverseTilt,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                   TactileButton(
                     expand: true,
                     borderRadius: 18,

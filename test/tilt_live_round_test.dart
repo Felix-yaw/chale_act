@@ -70,13 +70,16 @@ void main() {
       );
     }
 
-    // Baseline then a noisy 50Hz stream like a real resting phone.
-    sample(0, 9.8, 4000);
-    await tester.pump(const Duration(milliseconds: 50));
+    // Hold pose averages over the calibration window, then a noisy 50 Hz
+    // stream like a real resting phone.
+    for (var i = 0; i < 8; i++) {
+      sample(0.05 * (i.isEven ? 1 : -1), 9.8, 4000 + i * 20);
+      await tester.pump(const Duration(milliseconds: 20));
+    }
     expect(game.tiltCalibrated, isTrue);
 
     for (var i = 0; i < 60; i++) {
-      sample(0.05 * (i.isEven ? 1 : -1), 9.8, 4100 + i * 20);
+      sample(0.05 * (i.isEven ? 1 : -1), 9.8, 4200 + i * 20);
       await tester.pump(const Duration(milliseconds: 20));
     }
 

@@ -15,6 +15,7 @@ class PartyProvider extends ChangeNotifier {
     sound.enabled = soundEnabled;
     hapticsEnabled = storage.hapticsEnabled;
     haptics.enabled = hapticsEnabled;
+    reverseTilt = storage.reverseTilt;
     teamMode = storage.teamMode;
     activeTeamIndex = storage.activeTeamIndex;
     final names = storage.teamNames;
@@ -38,6 +39,10 @@ class PartyProvider extends ChangeNotifier {
   int activeTab = 0;
 
   bool teamMode = false;
+
+  /// Forehead-tilt control mapping preference (the Charades reverseGestures
+  /// rule): false = tilt up is Got It; true = tilt down is Got It.
+  bool reverseTilt = false;
   int activeTeamIndex = 0;
   final List<Team> teams = [
     Team(name: 'Team Jollof', emoji: '🍛'),
@@ -69,6 +74,7 @@ class PartyProvider extends ChangeNotifier {
     if (storage == null) return;
     storage.setSoundEnabled(soundEnabled);
     storage.setHapticsEnabled(hapticsEnabled);
+    storage.setReverseTilt(reverseTilt);
     storage.setTeamMode(teamMode);
     storage.setTeamNames([for (final t in teams) t.name]);
     storage.setTeamScores([for (final t in teams) t.score]);
@@ -109,6 +115,17 @@ class PartyProvider extends ChangeNotifier {
     haptics.enabled = hapticsEnabled;
     if (hapticsEnabled) haptics.medium();
     toast.show(hapticsEnabled ? 'Vibration On 📳' : 'Vibration Off 📴');
+    notifyListeners();
+    _save();
+  }
+
+  void setReverseTilt(bool value) {
+    if (value == reverseTilt) return;
+    reverseTilt = value;
+    tap();
+    toast.show(
+      value ? 'Tilt flipped: Down = Got It 🔃' : 'Tilt: Up = Got It 🔃',
+    );
     notifyListeners();
     _save();
   }

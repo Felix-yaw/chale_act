@@ -121,6 +121,7 @@ class _GameScreenState extends State<GameScreen> {
                                   child: _GameControlsColumn(
                                     onPass: onPass,
                                     onGotIt: onGotIt,
+                                    upIsGotIt: game.tiltUpIsGotIt,
                                   ),
                                 ),
                               ),
@@ -637,10 +638,15 @@ class _FloatingPlusOne extends StatelessWidget {
 }
 
 class _GameControlsColumn extends StatelessWidget {
-  const _GameControlsColumn({required this.onPass, required this.onGotIt});
+  const _GameControlsColumn({
+    required this.onPass,
+    required this.onGotIt,
+    required this.upIsGotIt,
+  });
 
   final VoidCallback onPass;
   final VoidCallback onGotIt;
+  final bool upIsGotIt;
 
   @override
   Widget build(BuildContext context) {
@@ -667,7 +673,7 @@ class _GameControlsColumn extends StatelessWidget {
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
-                    'Tilt up / +1',
+                    upIsGotIt ? 'Tilt up / +1' : 'Tilt down / +1',
                     style: AppTheme.body(
                       9,
                       FontWeight.w700,
@@ -693,7 +699,7 @@ class _GameControlsColumn extends StatelessWidget {
                 Text('PASS', style: AppTheme.display(18, FontWeight.w900)),
                 const SizedBox(height: 2),
                 Text(
-                  'Tilt down / skip',
+                  upIsGotIt ? 'Tilt down / skip' : 'Tilt up / skip',
                   style: AppTheme.body(
                     9,
                     FontWeight.w600,

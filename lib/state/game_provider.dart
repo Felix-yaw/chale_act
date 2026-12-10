@@ -5,10 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../core/app_colors.dart';
-import '../core/tilt_angle.dart';
 import '../models/accelerometer_sample.dart';
 import '../models/deck.dart';
 import '../models/party.dart';
+import '../services/head_tilt_tracker.dart';
 import '../services/motion_service.dart';
 import '../services/sound_service.dart';
 import '../services/tilt_gesture_detector.dart';
@@ -34,7 +34,7 @@ class GameProvider extends ChangeNotifier {
   final PartyProvider party;
   final SoundService sound;
   final MotionService motion;
-  final TiltGestureDetector _tiltDetector = TiltGestureDetector();
+  final HeadTiltTracker _tilt = HeadTiltTracker();
   StreamSubscription<AccelerometerSample>? _tiltSubscription;
   final Random _random = Random();
 
@@ -139,7 +139,7 @@ class GameProvider extends ChangeNotifier {
     lastAction = null;
     countdownStep = 0;
     phase = GamePhase.countdown;
-    _tiltDetector.reset();
+    _tilt.reset();
     tiltCalibrated = false;
     _tiltWasCalibrated = false;
     _syncTiltSubscription();
@@ -190,6 +190,9 @@ class GameProvider extends ChangeNotifier {
   bool get tiltIndicatorVisible =>
       phase == GamePhase.playing && playMode == PlayMode.forehead;
 
+  /// Which physical pitch scores, for the button sub-labels.
+  bool get tiltUpIsGotIt => !party.reverseTilt;
+
   /// Sensors are only listened to while a forehead round is live — the
   /// Charades-app subscription rule. No subscription means no background
   /// callbacks anywhere else in the app.
@@ -206,19 +209,29 @@ class GameProvider extends ChangeNotifier {
 
   void _onTiltSample(AccelerometerSample sample) {
     if (_disposed || phase != GamePhase.playing) return;
-    final angle = tiltAngleFromAccelerometer(sample.y, sample.z);
-    final direction = _tiltDetector.processSample(angle, sample.timestamp);
-    if (!tiltCalibrated) {
-      // The first processed sample captured the hold pose as the baseline.
+    // The tracker captures the hold-pose "up" direction from gravity, so the
+    // gesture frames correctly in portrait and both landscape edges.
+    final direction = _tilt.processSample(
+      sample.x,
+      sample.y,
+      sample.z,
+      sample.timestamp,
+    );
+    if (!tiltCalibrated && _tilt.isCalibrated) {
+      // The averaged window locked the hold pose.
       tiltCalibrated = true;
       if (_tiltWasCalibrated) party.toast.show('Tilt calibrated ✓');
       _tiltWasCalibrated = true;
       notifyListeners();
     }
+    // Charades' reverseGestures rule: the mapping itself is a preference,
+    // so anyone whose neck (or phone mount) works the other way can flip
+    // it in the setup sheet instead of fighting the sensor.
+    final upIsGotIt = !party.reverseTilt;
     if (direction == TiltDirection.up) {
-      handleCardAction(CardStatus.correct);
+      handleCardAction(upIsGotIt ? CardStatus.correct : CardStatus.pass);
     } else if (direction == TiltDirection.down) {
-      handleCardAction(CardStatus.pass);
+      handleCardAction(upIsGotIt ? CardStatus.pass : CardStatus.correct);
     }
   }
 
@@ -227,7 +240,7 @@ class GameProvider extends ChangeNotifier {
     if (_tiltSubscription == null || playMode != PlayMode.forehead) return;
     party.haptics.select();
     tiltCalibrated = false;
-    _tiltDetector.reset();
+    _tilt.reset();
     party.toast.show('Hold steady… re-reading your tilt 📱');
     notifyListeners();
   }
@@ -264,7 +277,9 @@ class GameProvider extends ChangeNotifier {
       roundResults.where((r) => r.status == CardStatus.correct).length;
 
   String get tiltHint => playMode == PlayMode.forehead
-      ? 'Tilt Up / ↑ = Got It  •  Tilt Down / ↓ = Pass'
+      ? (party.reverseTilt
+            ? 'Tilt Up / ↑ = Pass  •  Tilt Down / ↓ = Got It'
+            : 'Tilt Up / ↑ = Got It  •  Tilt Down / ↓ = Pass')
       : 'Swipe Right / → = Got It  •  Swipe Left / ← = Pass';
 
   void abortGame() {
